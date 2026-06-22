@@ -19,8 +19,9 @@ export default withRateLimit(
     }
 
     const s3Endpoint = env.S3_ENDPOINT;
+    const publicStorageUrl = env.NEXT_PUBLIC_STORAGE_URL;
 
-    if (s3Endpoint) {
+    if (s3Endpoint || publicStorageUrl) {
       let parsed: URL;
       try {
         parsed = new URL(url);
@@ -29,16 +30,25 @@ export default withRateLimit(
       }
 
       const hostname = parsed.hostname.toLowerCase();
-      let allowedHost: string;
-      try {
-        allowedHost = new URL(s3Endpoint).hostname.toLowerCase();
-      } catch {
-        return res
-          .status(500)
-          .json({ message: "Storage endpoint misconfigured" });
+      const allowedHosts = new Set<string>();
+
+      for (const endpoint of [s3Endpoint, publicStorageUrl]) {
+        if (!endpoint) continue;
+        try {
+          allowedHosts.add(new URL(endpoint).hostname.toLowerCase());
+        } catch {
+          return res
+            .status(500)
+            .json({ message: "Storage endpoint misconfigured" });
+        }
       }
 
-      if (hostname !== allowedHost && !hostname.endsWith(`.${allowedHost}`)) {
+      const isAllowed = Array.from(allowedHosts).some(
+        (allowedHost) =>
+          hostname === allowedHost || hostname.endsWith(`.${allowedHost}`),
+      );
+
+      if (!isAllowed) {
         return res.status(403).json({ message: "URL not allowed" });
       }
     }

@@ -7,15 +7,16 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { env } from "next-runtime-env";
 
-export function createS3Client() {
-  const credentials =
-    process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY
-      ? {
-          accessKeyId: process.env.S3_ACCESS_KEY_ID,
-          secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
-        }
-      : undefined;
+function getS3Credentials() {
+  return process.env.S3_ACCESS_KEY_ID && process.env.S3_SECRET_ACCESS_KEY
+    ? {
+        accessKeyId: process.env.S3_ACCESS_KEY_ID,
+        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+      }
+    : undefined;
+}
 
+export function createS3Client() {
   // The AWS SDK throws "Region is missing" if region is undefined or
   // empty string at S3Client construction. Default to "us-east-1" so
   // S3-compatible providers (MinIO, Backblaze B2, R2, Spaces, Wasabi)
@@ -26,7 +27,23 @@ export function createS3Client() {
     region: process.env.S3_REGION ?? "us-east-1",
     endpoint: process.env.S3_ENDPOINT ?? "",
     forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",
-    credentials,
+    credentials: getS3Credentials(),
+  });
+}
+
+/**
+ * Client used to generate presigned URLs that are returned to browsers.
+ * Uses NEXT_PUBLIC_STORAGE_URL so the URL is reachable from the client,
+ * while server-side operations keep using the internal S3_ENDPOINT.
+ */
+export function createPublicS3Client() {
+  const publicEndpoint = env("NEXT_PUBLIC_STORAGE_URL");
+
+  return new S3Client({
+    region: process.env.S3_REGION ?? "us-east-1",
+    endpoint: publicEndpoint ?? process.env.S3_ENDPOINT ?? "",
+    forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",
+    credentials: getS3Credentials(),
   });
 }
 
@@ -36,7 +53,7 @@ export async function generateUploadUrl(
   contentType: string,
   expiresIn = 3600,
 ) {
-  const client = createS3Client();
+  const client = createPublicS3Client();
   return getSignedUrl(
     client,
     new PutObjectCommand({
@@ -54,7 +71,7 @@ export async function generateDownloadUrl(
   key: string,
   expiresIn = 3600,
 ) {
-  const client = createS3Client();
+  const client = createPublicS3Client();
   return getSignedUrl(
     client,
     new GetObjectCommand({
