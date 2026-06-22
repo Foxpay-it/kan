@@ -4,15 +4,16 @@ import { createAuthMiddleware } from "better-auth/api";
 import { env } from "next-runtime-env";
 
 import type { dbClient } from "@kan/db/client";
+import * as inviteLinkRepo from "@kan/db/repository/inviteLink.repo";
 import * as memberRepo from "@kan/db/repository/member.repo";
 import * as userRepo from "@kan/db/repository/user.repo";
 import { notificationClient } from "@kan/email";
 import { createLogger } from "@kan/logger";
 import { createEmailUnsubscribeLink, createS3Client } from "@kan/shared";
 
-const log = createLogger("auth");
-
 import { downloadImage } from "./utils";
+
+const log = createLogger("auth");
 
 type BetterAuthUser = {
   id: string;
@@ -24,6 +25,69 @@ type BetterAuthUser = {
   image?: string | null | undefined;
   stripeCustomerId?: string | null | undefined;
 } & Record<string, unknown>;
+
+type AuthHookContext = {
+  body?: {
+    callbackURL?: unknown;
+  };
+};
+
+function getInviteCodeFromCallbackURL(callbackURL: unknown) {
+  if (typeof callbackURL !== "string") return null;
+
+  const baseURL = env("NEXT_PUBLIC_BASE_URL") || process.env.BETTER_AUTH_URL;
+  if (!baseURL) return null;
+
+  try {
+    const parsedBaseURL = new URL(baseURL);
+    const parsedCallbackURL = new URL(callbackURL, parsedBaseURL);
+    const trustedOrigins =
+      env("BETTER_AUTH_TRUSTED_ORIGINS")
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? [];
+    const allowedOrigins = new Set([
+      parsedBaseURL.origin,
+      ...trustedOrigins
+        .map((origin) => {
+          try {
+            return new URL(origin).origin;
+          } catch {
+            return null;
+          }
+        })
+        .filter((origin): origin is string => Boolean(origin)),
+    ]);
+
+    if (!allowedOrigins.has(parsedCallbackURL.origin)) return null;
+
+    const [route, inviteCode, ...rest] = parsedCallbackURL.pathname
+      .split("/")
+      .filter(Boolean);
+
+    if (route !== "invite" || !inviteCode || rest.length > 0) return null;
+
+    return inviteCode;
+  } catch {
+    return null;
+  }
+}
+
+async function hasValidInviteLink(db: dbClient, context: unknown) {
+  const inviteCode = getInviteCodeFromCallbackURL(
+    (context as AuthHookContext | null)?.body?.callbackURL,
+  );
+
+  if (!inviteCode) return false;
+
+  const invite = await inviteLinkRepo.getByCode(db, inviteCode);
+
+  return Boolean(
+    invite &&
+      invite.status === "active" &&
+      (!invite.expiresAt || new Date() <= invite.expiresAt),
+  );
+}
 
 export function createDatabaseHooks(db: dbClient) {
   return {
@@ -37,7 +101,10 @@ export function createDatabaseHooks(db: dbClient) {
               "invited",
             );
 
-            if (!pendingInvitation) {
+            if (
+              !pendingInvitation &&
+              !(await hasValidInviteLink(db, _context))
+            ) {
               return Promise.resolve(false);
             }
 
@@ -106,7 +173,14 @@ export function createDatabaseHooks(db: dbClient) {
 
               const unsubscribeUrl = await createEmailUnsubscribeLink(user.id);
 
-              log.info({ workflowId: "user-signup", userId: user.id, email: user.email }, "Triggering Novu workflow");
+              log.info(
+                {
+                  workflowId: "user-signup",
+                  userId: user.id,
+                  email: user.email,
+                },
+                "Triggering Novu workflow",
+              );
               await notificationClient.trigger({
                 to: {
                   subscriberId: user.id,
@@ -126,7 +200,10 @@ export function createDatabaseHooks(db: dbClient) {
                 },
                 workflowId: "user-signup",
               });
-              log.info({ workflowId: "user-signup", userId: user.id }, "Novu workflow triggered");
+              log.info(
+                { workflowId: "user-signup", userId: user.id },
+                "Novu workflow triggered",
+              );
 
               await notificationClient.subscribers.credentials.update(
                 {
@@ -139,7 +216,10 @@ export function createDatabaseHooks(db: dbClient) {
                 user.id,
               );
             } catch (error) {
-              log.error({ err: error }, "Error adding user to notification client");
+              log.error(
+                { err: error },
+                "Error adding user to notification client",
+              );
             }
           }
         },
