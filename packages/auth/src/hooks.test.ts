@@ -1,7 +1,17 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { env } from "next-runtime-env";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as inviteLinkRepo from "@kan/db/repository/inviteLink.repo";
+import * as memberRepo from "@kan/db/repository/member.repo";
+
+import { createDatabaseHooks } from "./hooks";
 
 vi.mock("next-runtime-env", () => ({
   env: vi.fn(),
+}));
+
+vi.mock("@kan/db/repository/inviteLink.repo", () => ({
+  getByCode: vi.fn(),
 }));
 
 vi.mock("@kan/db/repository/member.repo", () => ({
@@ -31,13 +41,11 @@ vi.mock("@novu/api/models/components", () => ({
   ChatOrPushProviderEnum: { Discord: "discord" },
 }));
 
-import { env } from "next-runtime-env";
-import * as memberRepo from "@kan/db/repository/member.repo";
-import { createDatabaseHooks } from "./hooks";
-
 const mockEnv = env as ReturnType<typeof vi.fn>;
-const mockGetByEmailAndStatus =
-  memberRepo.getByEmailAndStatus as ReturnType<typeof vi.fn>;
+const mockGetByCode = inviteLinkRepo.getByCode as ReturnType<typeof vi.fn>;
+const mockGetByEmailAndStatus = memberRepo.getByEmailAndStatus as ReturnType<
+  typeof vi.fn
+>;
 
 const db = {} as Parameters<typeof createDatabaseHooks>[0];
 
@@ -173,6 +181,63 @@ describe("createDatabaseHooks", () => {
         "random@external.com",
         "invited",
       );
+    });
+
+    it("allows sign-up when disabled and callbackURL has an active invite link", async () => {
+      mockEnv.mockImplementation((key: string) => {
+        if (key === "NEXT_PUBLIC_DISABLE_SIGN_UP") return "true";
+        if (key === "NEXT_PUBLIC_BASE_URL") return "https://board.foxpay.it";
+        return undefined;
+      });
+      mockGetByEmailAndStatus.mockResolvedValue(undefined);
+      mockGetByCode.mockResolvedValue({
+        code: "bsz5gtruu7u8",
+        status: "active",
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+
+      const result = await hooks.user.create.before(fakeUser, {
+        body: { callbackURL: "/invite/bsz5gtruu7u8" },
+      });
+
+      expect(result).toBe(true);
+      expect(mockGetByCode).toHaveBeenCalledWith(db, "bsz5gtruu7u8");
+    });
+
+    it("blocks sign-up when disabled and callbackURL has an expired invite link", async () => {
+      mockEnv.mockImplementation((key: string) => {
+        if (key === "NEXT_PUBLIC_DISABLE_SIGN_UP") return "true";
+        if (key === "NEXT_PUBLIC_BASE_URL") return "https://board.foxpay.it";
+        return undefined;
+      });
+      mockGetByEmailAndStatus.mockResolvedValue(undefined);
+      mockGetByCode.mockResolvedValue({
+        code: "bsz5gtruu7u8",
+        status: "active",
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+
+      const result = await hooks.user.create.before(fakeUser, {
+        body: { callbackURL: "/invite/bsz5gtruu7u8" },
+      });
+
+      expect(result).toBe(false);
+    });
+
+    it("blocks sign-up when disabled and callbackURL is not an invite route", async () => {
+      mockEnv.mockImplementation((key: string) => {
+        if (key === "NEXT_PUBLIC_DISABLE_SIGN_UP") return "true";
+        if (key === "NEXT_PUBLIC_BASE_URL") return "https://board.foxpay.it";
+        return undefined;
+      });
+      mockGetByEmailAndStatus.mockResolvedValue(undefined);
+
+      const result = await hooks.user.create.before(fakeUser, {
+        body: { callbackURL: "/boards" },
+      });
+
+      expect(result).toBe(false);
+      expect(mockGetByCode).not.toHaveBeenCalled();
     });
 
     it("allows sign-up when disabled, invitation exists, and domain is allowed", async () => {

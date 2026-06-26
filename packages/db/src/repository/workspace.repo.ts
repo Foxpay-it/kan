@@ -312,7 +312,9 @@ export const getAllByUserId = async (db: dbClient, userId: string) => {
     ),
   });
 
-  return result.filter((member) => !member.workspace.deletedAt);
+  return result.filter(
+    (member) => Boolean(member.workspace) && !member.workspace.deletedAt,
+  );
 };
 
 export const getAllOwnedByUserId = async (db: dbClient, userId: string) => {
